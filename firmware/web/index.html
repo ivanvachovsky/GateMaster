@@ -85,12 +85,18 @@ canvas{width:100%;height:220px;display:block}
   <h2>Connect GateMaster to your Wi-Fi</h2>
   <p class="muted small">Choose your home network and enter its password. The board then joins it and closes this setup network.</p>
   <label class="f">Network</label>
-  <div class="row"><select id="sSsid" style="flex:1"><option value="">Scanning…</option></select><button class="b" onclick="scan()">Rescan</button></div>
-  <label class="f">or type the name</label><input type="text" id="sSsidT" autocomplete="off">
+  <div class="row"><select id="sSsid" style="flex:1"><option value="">—</option></select><button class="b" id="sScanB" onclick="setupScan()">Rescan</button></div>
+  <div class="small muted" id="sScanMsg" style="margin-top:4px"></div>
+  <label class="f">or type the name</label><input type="text" id="sSsidT" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
   <label class="f">Password</label><input type="password" id="sPass">
-  <p><button class="b p" onclick="setupSave()">Connect</button></p>
+  <p><button class="b p" id="sConnB" onclick="setupSave()">Connect</button></p>
   <div class="err" id="sErr"></div>
+  <p class="small" id="sState"></p>
   <p class="muted small">Afterwards, open <b id="sHost"></b> from a computer on your home network.</p>
+</div>
+<div id="vSetupLog" class="hide center card" style="margin-top:-28px">
+  <h2>Event log</h2>
+  <div class="log" id="sLog"></div>
 </div>
 
 <!-- first visit: set the password -->
@@ -187,10 +193,10 @@ canvas{width:100%;height:220px;display:block}
   </div>
   <div class="card">
     <h2>Wi-Fi</h2>
-    <label class="f">Network</label><div class="row"><input type="text" id="gSsid" style="flex:1" list="ssids"><button class="b" onclick="scan('ssids')">Scan</button></div>
+    <label class="f">Network</label><div class="row"><input type="text" id="gSsid" style="flex:1" list="ssids"><button class="b" id="gScanB" onclick="scan()">Scan</button></div>
     <datalist id="ssids"></datalist>
     <label class="f">Password</label><input type="password" id="gWpass" placeholder="unchanged">
-    <div class="warnbox">The board reconnects at once. If the new details are wrong it opens the setup network GateMaster-xxxx after a restart.</div>
+    <div class="warnbox">The board reconnects at once. If the new details are wrong it opens its setup network GateMaster-xxxx after 5 minutes (1 minute after a restart).</div>
     <p><button class="b p" onclick="saveWifi()">Save &amp; reconnect</button></p><div class="err" id="gErr3"></div>
   </div>
   <div class="card">
@@ -312,9 +318,9 @@ const INPUTS=[['3bt','3BT (single button)'],['limit1','LIMIT 1'],['limit2','LIMI
 const SAFETY_IN={safety:1,edge:1};
 
 function toast(msg,bad){const t=$('#toast');t.textContent=msg;t.className='show'+(bad?' bad':'');clearTimeout(t._h);t._h=setTimeout(()=>t.className='',3500)}
-async function api(path,opt={}){
+async function api(path,opt={},noReload){
   const r=await fetch(path,Object.assign({cache:'no-store'},opt));
-  if(r.status==401){location.reload();throw new Error('password needed')}
+  if(r.status==401){if(!noReload)location.reload();throw new Error('password needed (user name: admin)')}
   let j=null;try{j=await r.json()}catch(e){}
   if(!r.ok)throw new Error((j&&j.error)||('error '+r.status));
   return j;
@@ -327,7 +333,9 @@ async function init(){
   $('#hName').textContent=INFO.name||'GateMaster';
   $('#hSub').textContent=INFO.host+'.local · firmware '+INFO.fw;
   document.title=(INFO.name||'GateMaster')+' – GateMaster';
-  if(INFO.setupOnly){$('#vSetup').classList.remove('hide');$('#hState').textContent='setup';$('#sHost').textContent='http://'+INFO.host+'.local';scan();return}
+  if(INFO.setupOnly){
+    $('#vSetup').classList.remove('hide');$('#vSetupLog').classList.remove('hide');$('#hState').textContent='setup';$('#sHost').textContent='http://'+INFO.host+'.local';
+    await setupState();setupLog();setupScan();setInterval(setupState,2000);setInterval(setupLog,3000);return}
   if(!INFO.passwordSet){$('#vPass').classList.remove('hide');$('#hState').textContent='new';return}
   $('#vApp').classList.remove('hide');
   if(INFO.sim)$('#tabSim').classList.remove('hide');
@@ -349,17 +357,73 @@ async function firstPass(){
 }
 
 // ---------------------------------------------------------------- setup network
-async function scan(listId){
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+// start a scan on the board and wait for its result (join attempts pause meanwhile); returns the networks,
+// one per name, strongest first
+async function runScan(){
+  await api('/api/scan',{method:'POST'},1);
+  for(let i=0;i<60;i++){                                         // the board gives up after 20 s
+    await sleep(500);
+    let j;try{j=await api('/api/scan',{},1)}catch(e){continue}   // a phone can drop off the setup network for a moment
+    if(j.state=='done')return j.networks;
+    if(j.state=='failed')throw new Error('Scan failed – press Rescan');
+  }
+  throw new Error('No answer from the board – press Rescan');
+}
+let scanBusy=false,setupSsid='',connecting=null,sLogSeq=0,sLogRows=[];
+async function setupScan(){
+  if(scanBusy)return;scanBusy=true;
+  const b=$('#sScanB'),m=$('#sScanMsg'),sel=$('#sSsid'),keep=sel.value;
+  b.disabled=true;b.textContent='Scanning…';m.textContent='Scanning – takes a few seconds…';
   try{
-    const n=await api('/api/scan');n.sort((a,b)=>b.rssi-a.rssi);
-    if(listId){$('#'+listId).innerHTML=n.map(x=>`<option value="${esc(x.ssid)}">`).join('');toast(n.length+' networks found');return}
-    $('#sSsid').innerHTML='<option value="">— choose —</option>'+n.map(x=>`<option>${esc(x.ssid)}</option>`).join('');
-  }catch(e){toast(e.message,1)}
+    const n=await runScan();
+    sel.innerHTML='<option value="">— choose —</option>'+n.map(x=>`<option value="${esc(x.ssid)}">${esc(x.ssid)}  (${x.rssi} dBm${x.open?', open':''})</option>`).join('');
+    const pick=keep||setupSsid;if(pick&&n.some(x=>x.ssid==pick))sel.value=pick;
+    m.textContent=n.length?n.length+(n.length==1?' network':' networks')+' found':'No networks found – press Rescan';
+  }catch(e){m.textContent=e.message}
+  b.disabled=false;b.textContent='Rescan';scanBusy=false;
 }
 async function setupSave(){
-  const s=val('sSsidT')||val('sSsid');
+  const s=val('sSsidT').trim()||val('sSsid');
   if(!s){$('#sErr').textContent='Choose or type a network';return}
-  try{await api('/api/wifi',form({ssid:s,pass:val('sPass')}));$('#sErr').textContent='';document.querySelector('#vSetup').innerHTML='<h2>Connecting…</h2><p>Join your home Wi-Fi again, then open <b>http://'+esc(INFO.host)+'.local</b>.</p>'}catch(e){$('#sErr').textContent=e.message}
+  const b=$('#sConnB');b.disabled=true;b.textContent='Connecting…';$('#sErr').textContent='';
+  try{await api('/api/wifi',form({ssid:s,pass:val('sPass')}),1);connecting={ssid:s,at:Date.now()};setupState();setupLog()}
+  catch(e){$('#sErr').textContent=e.message;b.disabled=false;b.textContent='Connect'}
+}
+async function setupState(){
+  let w;
+  try{w=await api('/api/wifistate',{},1)}
+  catch(e){
+    if(connecting)$('#sState').textContent='Connecting… your phone may drop off this network for a moment and rejoin by itself.';
+    else if(/password/.test(e.message))$('#sState').textContent=e.message;
+    return;
+  }
+  setupSsid=w.ssid;
+  let h;
+  if(w.connected)h=`<b style="color:var(--ok)">Connected to ${esc(w.ssid)}</b> (${w.rssi} dBm), address <b>${esc(w.ip)}</b>.<br>Rejoin your home Wi-Fi and open <b>http://${esc(w.ip)}</b> or <b>http://${esc(w.host)}.local</b>.`+(w.apCloseIn>=0?` This setup network closes in ${w.apCloseIn} s.`:'');
+  else if(!w.ssid)h='No home network saved yet.';
+  else h=`Home network <b>${esc(w.ssid)}</b>: `+({trying:'joining…',waiting:'not joined – trying again shortly',scanning:'paused while scanning',idle:'idle'}[w.state]||esc(w.state))+(w.tries?` (try ${w.tries})`:'')+(w.error?` – last result: <b style="color:var(--bad)">${esc(w.error)}</b>`:'');
+  $('#sState').innerHTML=h;
+  if(connecting&&(w.connected||w.error||Date.now()-connecting.at>45000)){
+    if(!w.connected)$('#sErr').textContent='Could not join '+connecting.ssid+': '+(w.error||'no answer')+' – check the name and password and press Connect again.';
+    const b=$('#sConnB');b.disabled=false;b.textContent='Connect';connecting=null;
+  }
+}
+function logHtml(rows){return rows.slice().reverse().map(e=>`<div><time>${esc(e.t>0?new Date(e.t*1000).toLocaleString():e.time)}</time><span>${esc(e.text)}</span></div>`).join('')||'<div class="muted">no events</div>'}
+async function setupLog(){
+  try{
+    const j=await api('/api/setuplog?since='+sLogSeq,{},1);
+    if(j.events.length){sLogRows=sLogRows.concat(j.events).slice(-60);sLogSeq=j.latest}
+    $('#sLog').innerHTML=logHtml(sLogRows);
+  }catch(e){}
+}
+// General tab: Scan fills the Network box's suggestions
+async function scan(){
+  const b=$('#gScanB');if(b.disabled)return;
+  b.disabled=true;b.textContent='Scanning…';
+  try{const n=await runScan();$('#ssids').innerHTML=n.map(x=>`<option value="${esc(x.ssid)}">${x.rssi} dBm</option>`).join('');toast(n.length+(n.length==1?' network':' networks')+' found – pick one in the Network box')}
+  catch(e){toast(e.message,1)}
+  b.disabled=false;b.textContent='Scan';
 }
 
 // ---------------------------------------------------------------- commands
@@ -436,7 +500,7 @@ async function pollLog(){
   try{
     const j=await api('/api/log?since='+logSeq);
     if(j.events.length){logRows=logRows.concat(j.events).slice(-200);logSeq=j.latest}
-    $('#log').innerHTML=logRows.slice().reverse().map(e=>`<div><time>${esc(e.t>0?new Date(e.t*1000).toLocaleString():e.time)}</time><span>${esc(e.text)}</span></div>`).join('')||'<div class="muted">no events</div>';
+    $('#log').innerHTML=logHtml(logRows);
   }catch(e){}
 }
 
