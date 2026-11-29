@@ -12,6 +12,18 @@ MODE = "setup" if "--setup" in sys.argv else "newpass" if "--newpass" in sys.arg
 T0 = time.time()
 INPUTS = ["3bt", "limit1", "limit2", "ped", "safety", "phantom", "exit", "reset", "radio", "edge", "mid", "spare"]
 held = {k: False for k in INPUTS if k not in ("limit1", "limit2")}
+SCAN = {"at": 0}                                  # setup page: scan started at
+WIFI = {"ssid": "HomeNet", "pass": "", "at": 0}   # setup page: Connect pressed at (password "good" joins)
+SLOG = []
+
+
+def slog(text):
+    SLOG.append({"seq": len(SLOG) + 1, "t": 0, "up": int(time.time() - T0), "time": "+%d s" % int(time.time() - T0), "text": text})
+
+
+for _t in ("GateMaster 0.2.3 on GateMaster board, restart reason: power on", "Wi-Fi: trying HomeNet",
+           "Wi-Fi: HomeNet not joined: network not found (try 1)", "setup network GateMaster-a1b2 open at 192.168.4.1"):
+    slog(_t)
 
 
 def status():
@@ -80,7 +92,23 @@ class H(BaseHTTPRequestHandler):
                  "input exit active", "open (EXIT)", "input exit clear"], 1)]
             since = int(q.get("since", 0))
             return self.j({"latest": 7, "events": [e for e in ev if e["seq"] > since]})
-        if p.path == "/api/scan": return self.j([{"ssid": "HomeNet", "rssi": -51, "open": False}, {"ssid": "Neighbour", "rssi": -80, "open": False}])
+        if p.path == "/api/scan":
+            if not SCAN["at"]: return self.j({"state": "none"})
+            if time.time() - SCAN["at"] < 2.5: return self.j({"state": "scanning"})
+            return self.j({"state": "done", "age": 1, "networks": [{"ssid": "HomeNet", "rssi": -51, "open": False},
+                                                                    {"ssid": "Neighbour", "rssi": -80, "open": False}, {"ssid": "Cafe", "rssi": -86, "open": True}]})
+        if p.path == "/api/wifistate":
+            w = {"ssid": WIFI["ssid"], "connected": False, "state": "waiting", "ip": "", "rssi": 0, "error": "network not found", "tries": 4,
+                 "host": "gatemaster-a1b2", "apCloseIn": -1}
+            if WIFI["at"]:
+                dt = time.time() - WIFI["at"]
+                if dt < 4: w.update(state="trying", error="", tries=1)
+                elif WIFI["pass"] == "good": w.update(connected=True, state="connected", ip="192.168.1.77", rssi=-61, error="", apCloseIn=max(0, int(34 - dt)))
+                else: w.update(state="waiting", error="wrong password?", tries=1)
+            return self.j(w)
+        if p.path == "/api/setuplog":
+            since = int(q.get("since", 0))
+            return self.j({"latest": len(SLOG), "events": [e for e in SLOG if e["seq"] > since]})
         self.send(404, "not found", "text/plain")
 
     def do_POST(self):
@@ -95,6 +123,13 @@ class H(BaseHTTPRequestHandler):
             if name in held and v in ("on", "off"): held[name] = v == "on"
             return self.j({"ok": True, "sim": status()["sim"]})
         if p == "/api/config": return self.j({"ok": True, "error": "", "reboot": False})
+        if p == "/api/scan":
+            SCAN["at"] = time.time(); slog("Wi-Fi scan: 3 networks found")
+            return self.j({"state": "scanning"})
+        if p == "/api/wifi":
+            WIFI["ssid"] = f.get("ssid", ""); WIFI["pass"] = f.get("pass", ""); WIFI["at"] = time.time()
+            slog("Wi-Fi set to %s (setup page)" % WIFI["ssid"]); slog("Wi-Fi: trying %s (setup page)" % WIFI["ssid"])
+            return self.j({"ok": True})
         return self.j({"ok": True})
 
 
