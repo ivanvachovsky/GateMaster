@@ -123,7 +123,7 @@ static void applyPairs(const std::vector<std::pair<String, String>>& kv, String&
   }
   if (devChanged) dev::save();
   if (paramChanged) mqtt::publishConfig();
-  if (wifiChanged) wifimgr::reconnect();
+  if (wifiChanged) wifimgr::reconnect("new settings");
   if (netChanged) mqtt::reconnect();
   if (reboot) ota::rebootWhenIdle(1500);
 }
@@ -297,18 +297,28 @@ static void hWifi() {
   d.wifiSsid = s; d.wifiPass = p; dev::save();
   eventlog::add("Wi-Fi set to %s (setup page)", s.c_str());
   ok();
-  wifimgr::reconnect();
+  wifimgr::reconnect("setup page");                // result: /api/wifistate and the event log
 }
+// GET: the last scan's state and networks. POST: start a scan (join attempts pause while it runs).
 static void hScan() {
   if (passwordSet() && !auth()) return;
-  int n = WiFi.scanNetworks(false, false);
-  String j = "[";
-  for (int i = 0; i < n && i < 25; i++) {
-    if (i) j += ",";
-    j += "{\"ssid\":" + q(WiFi.SSID(i)) + ",\"rssi\":" + String(WiFi.RSSI(i)) + ",\"open\":" + (WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? "true" : "false") + "}";
-  }
-  WiFi.scanDelete();
-  sendJson(200, j + "]");
+  if (srv.method() == HTTP_POST) wifimgr::scanStart();
+  sendJson(200, wifimgr::scanJson());
+}
+// setup-page calls: open on the setup network until a password is set, otherwise password
+static bool setupAuth() {
+  if (passwordSet()) return auth();
+  if (viaSetupNetwork()) return true;
+  fail(403, "set a password first");
+  return false;
+}
+static void hWifiState() {
+  if (!setupAuth()) return;
+  sendJson(200, wifimgr::stateJson());
+}
+static void hSetupLog() {
+  if (!setupAuth()) return;
+  sendJson(200, eventlog::json(srv.arg("since").toInt(), 60));
 }
 
 static void hNotFound() {
@@ -336,6 +346,9 @@ void begin() {
   srv.on("/api/password", HTTP_POST, G(hPassword));
   srv.on("/api/wifi", HTTP_POST, hWifi);
   srv.on("/api/scan", HTTP_GET, hScan);
+  srv.on("/api/scan", HTTP_POST, hScan);
+  srv.on("/api/wifistate", HTTP_GET, hWifiState);
+  srv.on("/api/setuplog", HTTP_GET, hSetupLog);
   srv.on("/api/status", HTTP_GET, G(hStatus));
   srv.on("/api/config", HTTP_GET, G(hConfigGet));
   srv.on("/api/config", HTTP_POST, G(hConfigPost));

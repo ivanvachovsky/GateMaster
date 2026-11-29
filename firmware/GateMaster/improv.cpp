@@ -83,12 +83,14 @@ static void handleRpc(const uint8_t* d, uint8_t n) {
     }
     case C_SCAN: {
       sendError(E_NONE);
-      int n = WiFi.scanNetworks(false, false);
-      for (int i = 0; i < n && i < 20; i++) {
-        String s[3] = {WiFi.SSID(i), String(WiFi.RSSI(i)), WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? "NO" : "YES"};
-        if (s[0].length()) sendResult(C_SCAN, s, 3);
+      wifimgr::scanBlocking(22000);                 // pauses join attempts so the scan can run
+      if (wifimgr::scanState() == wifimgr::SCAN_DONE) {
+        const auto& nets = wifimgr::scanResults();  // one entry per name, strongest first
+        for (size_t i = 0; i < nets.size() && i < 20; i++) {
+          String s[3] = {nets[i].ssid, String(nets[i].rssi), nets[i].open ? "NO" : "YES"};
+          sendResult(C_SCAN, s, 3);
+        }
       }
-      WiFi.scanDelete();
       sendResult(C_SCAN, nullptr, 0);
       break;
     }
