@@ -7,12 +7,17 @@
 #include "../firmware/GateMaster/inputs.h"
 #include "../firmware/GateMaster/params.h"
 #include "../firmware/GateMaster/eventlog.h"
+#include "../firmware/GateMaster/cmdjson.h"
 
 uint32_t g_now = 0;
 SerialStub Serial;
 void delay(uint32_t ms) { g_now += ms; }
 
 namespace sim { float testPos(); bool testTrip(); void testPowerCut(); }
+static bool js(const char* p, Cmd c, uint16_t a1 = 0, uint16_t a2 = 0) {
+  cmdjson::Request r; String e; return cmdjson::parse(p, r, e) && r.cmd == c && r.arg == a1 && r.arg2 == a2;
+}
+static String jsErr(const char* p) { cmdjson::Request r; String e; return cmdjson::parse(p, r, e) ? String("") : e; }
 
 static int fails = 0, passes = 0;
 static void run(double s) { int n = (int)(s * 100 + 0.5); for (int i = 0; i < n; i++) { g_now += 10; gate::tickOnce(); } }
@@ -21,7 +26,8 @@ static GateState st() { return S().state; }
 static float pos() { return sim::testPos(); }
 #define CHECK(cond, msg) do { if (cond) { passes++; printf("  ok   %s\n", msg); } else { fails++; printf("  FAIL %s  (state=%s pos=%.2f motor=%d)\n", msg, gate::stateName(st()), pos(), hal::driving()); } } while (0)
 static void pulse(const char* in) { sim::setInput(in, sim::ACT_PULSE); run(0.5); }
-static CmdResult cmd(Cmd c, CmdSource s = SRC_WEB, uint16_t arg = 0) { CmdResult r = gate::commandNow(c, s, arg); run(0.05); return r; }
+static CmdResult cmd(Cmd c, CmdSource s = SRC_WEB, uint16_t arg = 0, uint16_t arg2 = 0) { CmdResult r = gate::commandNow(c, s, arg, arg2); run(0.05); return r; }
+static bool waitState(GateState w, double maxS) { for (int i = 0; i < (int)(maxS * 10) && st() != w; i++) run(0.1); return st() == w; }
 static void setP(ParamId p, float v) { params::setValue(p, v); }
 static void openAndWait() { cmd(CMD_OPEN); for (int i = 0; i < 400 && st() != ST_OPEN; i++) run(0.1); }
 static void openFully() { if (st() != ST_OPEN) { cmd(CMD_OPEN); run(25); } }
@@ -413,6 +419,79 @@ int main() {
   run(11); run(12);
   CHECK(S().fTimeout && S().autoCloseLeftS < 0 && hal::driving() == WIND_OFF, "second fault in a row: no more automatic runs");
   sim::setTravel(20); setP(P_MAX_RUN, 60); cmd(CMD_RESET); closeFully();
+
+  printf("S29 overcurrent latch reset: held 1 s, motor waits for it\n");
+  closeFully(); cmd(CMD_RESET); run(1.5);
+  sim::trip();
+  cmd(CMD_OPEN);
+  for (int i = 0; i < 400 && !S().fInhibit; i++) run(0.01);
+  CHECK(S().fInhibit && hal::driving() == WIND_OFF, "tripped latch: no current, motor off");
+  CHECK(hal::tripResetting(), "latch reset still being held (1 s)");
+  cmd(CMD_OPEN); run(0.3);
+  CHECK(hal::driving() == WIND_OFF, "a new run waits until the reset is released");
+  run(1.0);
+  CHECK(!hal::tripResetting() && !sim::testTrip(), "latch cleared after the 1 s reset");
+  CHECK(hal::driving() == WIND_M1, "then the run starts");
+  run(25); closeFully(); cmd(CMD_RESET); run(1.5);
+
+  printf("S30 move to a position once (JSON open with to), both directions\n");
+  float defPartial = params::get(P_PARTIAL);
+  CHECK(cmd(CMD_GOTO, SRC_MQTT, 30) == RES_OK && waitState(ST_PARTIAL, 15), "closed -> 30 %");
+  CHECK(pos() > 0.27f && pos() < 0.34f, "stopped near 30 %");
+  CHECK(cmd(CMD_GOTO, SRC_MQTT, 70) == RES_OK && waitState(ST_OPENING, 2) && waitState(ST_PARTIAL, 15), "30 % -> 70 % (opening)");
+  CHECK(pos() > 0.67f && pos() < 0.74f, "stopped near 70 %");
+  CHECK(cmd(CMD_GOTO, SRC_MQTT, 20) == RES_OK && waitState(ST_CLOSING, 2) && waitState(ST_PARTIAL, 15), "70 % -> 20 % (closing)");
+  CHECK(pos() > 0.16f && pos() < 0.24f, "stopped near 20 %");
+  CHECK(params::get(P_PARTIAL) == defPartial, "saved Partial open % unchanged");
+  CHECK(waitState(ST_CLOSING, 12) && waitState(ST_CLOSED, 10), "auto-close closes it after the delay");
+  CHECK(cmd(CMD_GOTO, SRC_MQTT, 50, 2) == RES_OK && waitState(ST_PARTIAL, 15), "to 50 % for 2 minutes");
+  run(60);
+  CHECK(st() == ST_PARTIAL && S().holdOpen, "still there after a minute (no auto-close)");
+  run(70);
+  CHECK(st() == ST_CLOSING || st() == ST_CLOSED, "closes when the 2 minutes are over");
+  waitState(ST_CLOSED, 25);
+  cmd(CMD_GOTO, SRC_MQTT, 60); waitState(ST_PARTIAL, 15);
+  sim::setInput("safety", sim::ACT_ON); run(0.5);
+  CHECK(cmd(CMD_GOTO, SRC_MQTT, 10) == RES_PHOTO_EYE, "closing move refused while the photo-eye is active");
+  CHECK(cmd(CMD_GOTO, SRC_MQTT, 90) == RES_OK && waitState(ST_PARTIAL, 10), "opening move still allowed");
+  sim::setInput("safety", sim::ACT_OFF); run(0.5);
+  cmd(CMD_GOTO, SRC_MQTT, 40); run(1);
+  sim::obstacle(0.6f, false); run(8);
+  CHECK(st() == ST_OPENING || st() == ST_OPEN, "obstruction on a closing move reverses to fully open");
+  sim::obstacle(-1, false); run(25); cmd(CMD_RESET); closeFully();
+  cmd(CMD_RELEARN);
+  CHECK(cmd(CMD_GOTO, SRC_MQTT, 30) == RES_NOT_LEARNED, "refused until the travel is learned");
+  openFully(); closeFully(); openFully(); closeFully();
+
+  printf("S31 JSON commands\n");
+  CHECK(js("{\"cmd\":\"open\"}", CMD_OPEN), "open");
+  CHECK(js(" { \"cmd\" : \"open\" , \"to\" : 30 } ", CMD_GOTO, 30, 0), "open to 30");
+  CHECK(js("{\"cmd\":\"open\",\"minutes\":120}", CMD_HOLD_ON, 120), "open for 120 min");
+  CHECK(js("{\"cmd\":\"open\",\"to\":30,\"minutes\":60,\"id\":\"r1\"}", CMD_GOTO, 30, 60), "open to 30 for 60 min");
+  CHECK(js("{\"cmd\":\"open\",\"to\":100}", CMD_OPEN) && js("{\"cmd\":\"open\",\"to\":100,\"minutes\":5}", CMD_HOLD_ON, 5), "to 100 = fully open");
+  CHECK(js("{\"cmd\":\"close\"}", CMD_CLOSE) && js("{\"cmd\":\"stop\"}", CMD_STOP) && js("{\"cmd\":\"release\"}", CMD_HOLD_OFF) && js("{\"cmd\":\"reset\"}", CMD_RESET), "close, stop, release, reset");
+  CHECK(js("{\"cmd\":\"lockout\",\"on\":true}", CMD_LOCKOUT_ON) && js("{\"cmd\":\"lockout\",\"on\":false}", CMD_LOCKOUT_OFF), "lockout on / off");
+  const char* bad[] = {"{\"cmd\":\"open\",\"to\":0}", "{\"cmd\":\"open\",\"to\":101}", "{\"cmd\":\"open\",\"to\":30.5}",
+                       "{\"cmd\":\"open\",\"to\":\"30\"}", "{\"cmd\":\"open\",\"minutes\":0}", "{\"cmd\":\"open\",\"minutes\":1441}",
+                       "{\"cmd\":\"close\",\"to\":30}", "{\"cmd\":\"open\",\"hours\":2}", "{\"cmd\":\"fly\"}", "{\"cmd\":\"Open\"}",
+                       "open", "{\"cmd\":\"open\"} x", "{\"cmd\":\"open\",\"cmd\":\"close\"}", "{\"cmd\":\"open\",\"to\":[30]}",
+                       "{\"cmd\":\"open\",\"id\":true}", "{\"cmd\":\"lockout\"}", "{\"cmd\":\"lockout\",\"on\":1}", "{}", "{\"cmd\":\"open\",}",
+                       "{\"cmd\":\"open\",\"to\":3e1}", "{\"to\":30}"};
+  int refused = 0; for (const char* b : bad) { String e = jsErr(b); if (e.length()) refused++; else printf("       accepted: %s\n", b); }
+  CHECK(refused == (int)(sizeof bad / sizeof bad[0]), "every malformed or out-of-range command refused with a reason");
+  CHECK(jsErr("{\"cmd\":\"close\",\"to\":30}") == "\"to\" is not used with close", "reason names the field");
+  { cmdjson::Request r; String e; cmdjson::parse("{\"cmd\":\"open\",\"to\":30,\"id\":\"r1\"}", r, e);
+    String j = cmdjson::result(r, true, "moving to 30 %");
+    CHECK(j == "{\"id\":\"r1\",\"ok\":true,\"cmd\":\"open\",\"msg\":\"moving to 30 %\"}", "result echoes the id");
+    cmdjson::parse("{\"cmd\":\"close\",\"id\":7}", r, e);
+    CHECK(cmdjson::result(r, false, "photo-eye active") == "{\"id\":7,\"ok\":false,\"cmd\":\"close\",\"error\":\"photo-eye active\"}", "refusal with numeric id"); }
+  CHECK(cmdjson::apiJson("gatemaster/gate").length() < 1800, "API description fits one MQTT message");
+  { uint16_t a = 0;
+    CHECK(gate::parseCmd("hold_on 30", a) == CMD_HOLD_ON && a == 30, "plain text: hold_on 30");
+    CHECK(gate::parseCmd("hold_on 2h", a) == CMD_NONE && gate::parseCmd("hold_on 2 h", a) == CMD_NONE, "plain text: hold_on 2h refused (was read as 2 minutes)");
+    CHECK(gate::parseCmd("open to 30%", a) == CMD_NONE, "plain text: open to 30% refused (was a full open)");
+    CHECK(gate::parseCmd("open", a) == CMD_OPEN && gate::parseCmd("hold_on", a) == CMD_HOLD_ON && a == 0, "plain text: open, hold_on");
+    CHECK(gate::parseCmd("open_to", a) == CMD_NONE, "open_to is JSON-only"); }
 
   printf("S18 event log\n");
   CHECK(eventlog::latest() > 50, "events recorded");
