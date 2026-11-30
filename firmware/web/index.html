@@ -449,14 +449,14 @@ async function poll(){
   $('#mHoldOff').classList.toggle('hide',!s.hold_open);
   $('#mHoldTxt').innerHTML=s.hold_open?'<b>Open for another '+s.hold_left+' min</b>, then it closes by itself.':'<b>Not active.</b> Press Start to open and keep the gate open for the minutes chosen; then it closes by itself. Survives a power cut.';
   if(CFG&&!$('#mHoldMin').value&&document.activeElement!==$('#mHoldMin'))$('#mHoldMin').value=CFG.params.holdMin;
-  $('#cAc').textContent=s.autoclose_left>=0?s.autoclose_left+' s':'–';
+  $('#cAc').textContent=s.manual_hold?'held open by manual switch':s.autoclose_left>=0?s.autoclose_left+' s':'–';
   $('#cEye').innerHTML=s['input/safety']?'<span class="dot on"></span>beam broken':'<span class="dot ok"></span>clear';
   $('#cEdge').innerHTML=s['input/edge']?'<span class="dot on"></span>'+(s['fault/edge_wiring']?'wiring fault':'pressed'):'<span class="dot ok"></span>clear';
   const F=[];if(s['fault/lockout'])F.push('LOCKOUT – press Reset alarm');if(s['fault/motor_latched'])F.push('motor fault – press Reset alarm');else if(s['fault/no_current'])F.push('no motor current');
   if(s['fault/max_run'])F.push('max run time');if(s['fault/both_limits'])F.push('both limits active (check SW6 / DIP2)');if(s['fault/forced_open'])F.push('forced open');if(s['fault/edge_wiring'])F.push('edge wiring');
   $('#cFault').innerHTML=F.length?'<span style="color:var(--bad)">'+F.join('<br>')+'</span>':'none';
   if(tab=='status'){
-    kv($('#sGate'),[['State',st],['Position',pos],['Direction',s.direction],['Auto-close in',s.autoclose_left>=0?s.autoclose_left+' s':'–'],['Open for N minutes',s.hold_open?s.hold_left+' min left':'off'],['Auto-close',s.auto_close?'on':'off'],['Lock out',s.lock_out?'on':'off']]);
+    kv($('#sGate'),[['State',st],['Position',pos],['Direction',s.direction],['Auto-close in',s.manual_hold?'held open by manual switch':s.autoclose_left>=0?s.autoclose_left+' s':'–'],['Open for N minutes',s.hold_open?s.hold_left+' min left':'off'],['Auto-close',s.auto_close?'on':'off'],['Lock out',s.lock_out?'on':'off']]);
     kv($('#sMotor'),[['Winding',s.motor],['Current',s.current.toFixed(2)+' A'],['Peak (last run)',s.peak.toFixed(2)+' A'],['Learned running current',s.baseline.toFixed(2)+' A'],['Obstruction threshold',s.threshold.toFixed(2)+' A'],['Obstructions this run',s['fault/obstructions_run']]]);
     for(const [k] of INPUTS){const a=s['input/'+k];$('#in-'+k).innerHTML=`<span class="dot ${a?(SAFETY_IN[k]?'bad':'on'):''}"></span>${a?'active':'clear'}`;$('#ic-'+k).textContent=s['input/'+k+'/contact']}
     kv($('#sLim'),[['Open limit',yes(s.open_limit)],['Closed limit',yes(s.closed_limit)],['Limit switch type',s.limit_type],['DIP1',s.dip1?'ON':'OFF'],['Board button',s.button],['LOCK output',s.lock?'on':'off'],['RELAY-1',s.relay?'on':'off'],['ALARM buzzer',s.alarm?'ON':'off'],['Edge voltage',s.edge_mv>=0?s.edge_mv+' mV':'digital']]);
