@@ -140,7 +140,7 @@ canvas{width:100%;height:220px;display:block}
   </div>
   <div class="card">
     <h2>Modes</h2>
-    <div class="sw" style="align-items:flex-start"><div>Open for<small id="mHoldTxt">Opens and stays open for the minutes chosen, then closes by itself. Survives a power cut.</small></div>
+    <div class="sw" style="align-items:flex-start"><div>Open for<small id="mHoldTxt"><b>Not active.</b> Press Start to open and keep the gate open for the minutes chosen; then it closes by itself. Survives a power cut.</small></div>
       <div class="row" style="flex:none"><input type="number" id="mHoldMin" min="1" max="1440" style="width:80px"><span class="muted">min</span>
       <button class="b" onclick="cmd('hold_on '+(val('mHoldMin')||''))">Start</button><button class="b hide" id="mHoldOff" onclick="cmd('hold_off')">Cancel</button></div></div>
     <div class="sw"><div>Auto-close<small>Closes by itself after the close delay.</small></div>
@@ -447,7 +447,7 @@ async function poll(){
   $('#cBar').style.width=(s.position>=0?s.position:0)+'%';
   $('#mAc').checked=s.auto_close;$('#mLock').checked=s.lock_out;
   $('#mHoldOff').classList.toggle('hide',!s.hold_open);
-  $('#mHoldTxt').innerHTML=s.hold_open?'<b>Open for another '+s.hold_left+' min</b>, then it closes by itself.':'Opens and stays open for the minutes chosen, then closes by itself. Survives a power cut.';
+  $('#mHoldTxt').innerHTML=s.hold_open?'<b>Open for another '+s.hold_left+' min</b>, then it closes by itself.':'<b>Not active.</b> Press Start to open and keep the gate open for the minutes chosen; then it closes by itself. Survives a power cut.';
   if(CFG&&!$('#mHoldMin').value&&document.activeElement!==$('#mHoldMin'))$('#mHoldMin').value=CFG.params.holdMin;
   $('#cAc').textContent=s.autoclose_left>=0?s.autoclose_left+' s':'–';
   $('#cEye').innerHTML=s['input/safety']?'<span class="dot on"></span>beam broken':'<span class="dot ok"></span>clear';
