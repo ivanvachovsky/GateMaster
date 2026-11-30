@@ -30,7 +30,7 @@ def status():
     t = time.time() - T0
     pos = min(100, t * 5) if t < 20 else 100
     s = {"state": "opening" if pos < 100 else "open", "position": round(pos), "direction": "opening" if pos < 100 else "none",
-         "autoclose_left": -1 if pos < 100 else 12, "hold_open": True, "hold_left": 42, "auto_close": True, "lock_out": False,
+         "autoclose_left": -1 if pos < 100 else 12, "hold_open": True, "hold_left": 42, "manual_hold": False, "auto_close": True, "lock_out": False,
          "motor": "MOTOR-1" if pos < 100 else "off", "current": 4.52 if pos < 100 else 0, "peak": 9.0, "baseline": 4.5,
          "threshold": 6.69, "open_limit": pos >= 100, "closed_limit": pos <= 0, "limit_type": "NC", "dip1": False}
     for k in INPUTS:
