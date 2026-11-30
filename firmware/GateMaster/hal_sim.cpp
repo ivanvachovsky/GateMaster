@@ -17,6 +17,9 @@ struct Phys {
   float travelS = 20;          // full travel time
   bool limitsNC = true;        // real switch type
   bool tripLatched = false;    // hardware overcurrent latch
+  bool rstOn = false;          // TRIP_RST held LOW
+  bool rstWasLatched = false;  // latched when the reset began
+  float rstHeldS = 0;
   float overS = 0;             // time above the latch current
   float obstacleAt = -1;       // obstacle position (-1 none)
   bool obstacleBlocksOpening = false;
@@ -115,13 +118,20 @@ int edgeMv() {
 
 void drive(Winding w) { drv = w; }
 
-void tripReset() { P.tripLatched = false; P.overS = 0; }
+// Like the rev C board: a tripped latch has charged the current-filter cap, so a reset shorter than
+// ~0.5 s lets the latch set again as soon as TRIP_RST is released.
+void tripResetHold(bool on) {
+  if (on) { P.rstWasLatched = P.tripLatched || (P.rstOn && P.rstWasLatched); P.rstOn = true; P.rstHeldS = 0; P.tripLatched = false; P.overS = 0; return; }
+  if (P.rstOn && P.rstWasLatched && P.rstHeldS < 0.5f) P.tripLatched = true;
+  P.rstOn = false; P.rstWasLatched = false;
+}
 
 float currentA() { return P.amps > 0 ? P.amps + 0.08f * sinf(simT * 0.37f) : 0; }
 
 void tick(uint32_t dtMs) {
   simT += dtMs;
   float dt = dtMs / 1000.0f;
+  if (P.rstOn) { P.rstHeldS += dt; P.tripLatched = false; P.overS = 0; }
   // board hardware: LIMIT 1 cuts MOTOR-1, LIMIT 2 cuts MOTOR 2, the overcurrent latch cuts both
   Winding w = drv;
   bool hwEnable = !P.tripLatched && !(w == WIND_M1 && atOpen()) && !(w == WIND_M2 && atClosed());
@@ -140,7 +150,7 @@ void tick(uint32_t dtMs) {
     P.pos = np;
     P.amps = P.stalled ? 11.0f : (P.runS < 0.5f ? 9.0f : 4.5f);
   } else P.amps = 0;
-  if (P.amps > 10.0f) { P.overS += dt; if (P.overS > 1.5f) P.tripLatched = true; }
+  if (P.amps > 10.0f && !P.rstOn) { P.overS += dt; if (P.overS > 1.5f) P.tripLatched = true; }
   else P.overS = 0;
   // finish pulses
   for (int i = 0; i < IN_COUNT; i++) if (P.pulseUntil[i] && (int32_t)(P.pulseUntil[i] - simT) <= 0) P.pulseUntil[i] = 0;

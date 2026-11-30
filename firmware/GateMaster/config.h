@@ -4,7 +4,7 @@
 #include <Arduino.h>
 
 #define FW_NAME    "GateMaster"
-#define FW_VERSION "0.2.4"
+#define FW_VERSION "0.2.5"
 
 // Hardware mode on the very first start (no saved setting yet): 0 = GateMaster board, 1 = Simulator.
 // The DevKit build on the flashing page is compiled with -DDEFAULT_HW_MODE=1. Saved at first start,
@@ -51,6 +51,9 @@ constexpr uint32_t DEBOUNCE_MS         = 30;
 constexpr uint32_t DIRECTION_DEAD_MS   = 600;   // motor off before reversing (>= 500 ms)
 constexpr uint32_t INRUSH_IGNORE_MS    = 1000;  // ignore start-up surge (worst-case reversal stays < 2 s)
 constexpr uint32_t NO_CURRENT_MS       = 700;   // commanded but no current -> inhibit / trip
+constexpr uint32_t TRIP_RESET_MS       = 1000;  // overcurrent latch reset: TRIP_RST held LOW this long. The latch
+                                                // charges the 10 uF current-filter cap through 10k; a short pulse
+                                                // leaves it above the 0.9 V trip point and the latch re-sets
 constexpr uint32_t STOP_RESET_HOLD_MS  = 3000;  // STOP held 3 s = Reset alarm
 constexpr uint32_t RETRIGGER_MS        = 250;   // command inputs: released this long before a new press counts
 constexpr uint32_t FACTORY_HOLD_MS     = 10000; // STOP (or BOOT on a DevKit) held 10 s at power-up

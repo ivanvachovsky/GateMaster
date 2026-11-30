@@ -13,7 +13,7 @@ int edgeMv();
 void drive(Winding w);
 float currentA();
 void tick(uint32_t dtMs);
-void tripReset();
+void tripResetHold(bool on);
 }
 
 #ifndef HOST_TEST
@@ -175,11 +175,24 @@ void heartbeat(uint8_t duty) {
   (void)duty;
 }
 
+// Overcurrent latch reset: TRIP_RST is held LOW for TRIP_RESET_MS without blocking (released in tick), long
+// enough to drain the current-filter capacitor the latch charges. The caller makes sure the motor is off.
+static bool tripRstOn = false;
+static uint32_t tripRstUntil = 0;
 void tripReset() {
-  if (simMode) { simhw::tripReset(); return; }
+  tripRstOn = true;
+  tripRstUntil = millis() + TRIP_RESET_MS;
+  if (simMode) { simhw::tripResetHold(true); return; }
 #ifndef HOST_TEST
   pinMode(PIN_TRIP_RST, OUTPUT); digitalWrite(PIN_TRIP_RST, LOW);
-  delay(10);
+#endif
+}
+bool tripResetting() { return tripRstOn; }
+static void tripResetPoll() {
+  if (!tripRstOn || (int32_t)(millis() - tripRstUntil) < 0) return;
+  tripRstOn = false;
+  if (simMode) { simhw::tripResetHold(false); return; }
+#ifndef HOST_TEST
   pinMode(PIN_TRIP_RST, INPUT);
 #endif
 }
@@ -193,5 +206,5 @@ float currentA() {
 #endif
 }
 
-void tick(uint32_t dtMs) { if (simMode) simhw::tick(dtMs); }
+void tick(uint32_t dtMs) { if (simMode) simhw::tick(dtMs); tripResetPoll(); }
 }  // namespace hal

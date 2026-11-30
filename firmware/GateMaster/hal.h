@@ -27,7 +27,8 @@ bool lockOn();
 bool relayOn();
 bool alarmOn();
 void heartbeat(uint8_t duty);      // 1 kHz PWM on GPIO 2, duty 13..153 only - never stopped
-void tripReset();                  // 10 ms LOW pulse on TRIP_RST
+void tripReset();                  // start a TRIP_RESET_MS LOW pulse on TRIP_RST (released by tick)
+bool tripResetting();              // reset pulse still running: the motor must not be started meanwhile
 
 float currentA();                  // motor current, RMS over the last ~100 ms
 void tick(uint32_t dtMs);          // once per control tick (moves the simulated gate)

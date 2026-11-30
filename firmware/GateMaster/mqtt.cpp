@@ -6,9 +6,12 @@
 #include "wifimgr.h"
 #include "ota.h"
 #include "hal.h"
+#include "cmdjson.h"
 #include <WiFi.h>
 #include <PubSubClient.h>
 #include <map>
+#include <math.h>
+#include <time.h>
 
 namespace mqtt {
 static WiFiClient tcp;
@@ -135,12 +138,59 @@ static void discovery(bool on) {
 }
 
 // ------------------------------------------------------------------ incoming
+// what a JSON command did, in words, for <base>/cmd/result
+static String until(uint16_t min) {
+  if (!wifimgr::timeValid()) return "";
+  time_t t = time(nullptr) + (time_t)min * 60;
+  struct tm lt;
+  localtime_r(&t, &lt);
+  char b[16];
+  strftime(b, sizeof b, " (until %H:%M)", &lt);
+  return b;
+}
+static String describe(const cmdjson::Request& r, const GateStatus& before) {
+  int delay = params::geti(P_CLOSE_DELAY);
+  String ac = params::getb(P_AUTO_CLOSE) ? ", closes " + String(delay) + " s after it gets there" : String("");
+  switch (r.cmd) {
+    case CMD_OPEN: return before.state == ST_OPEN ? "already open" + ac : "opening fully" + ac;
+    case CMD_HOLD_ON: return String(before.state == ST_OPEN ? "already open" : "opening fully") + ", stays open " + String(r.minutes) + " min" + until(r.minutes);
+    case CMD_GOTO: {
+      String m = "moving to " + String(r.to) + " %";
+      if (before.posPct >= 0 && fabsf(before.posPct - r.to) <= 2 && before.winding == WIND_OFF) m = "already at " + String(r.to) + " %";
+      if (r.minutes) return m + ", stays there " + String(r.minutes) + " min" + until(r.minutes);
+      return m + ac;
+    }
+    case CMD_CLOSE: return before.state == ST_CLOSED ? "already closed" : "closing";
+    case CMD_STOP: return "stopped";
+    case CMD_HOLD_OFF: return before.holdOpen ? "open-for ended: normal auto-close again" : "no open-for was running";
+    case CMD_RESET: return "alarm and faults reset";
+    case CMD_LOCKOUT_ON: return "Lock out on: EXIT and radio ignored";
+    case CMD_LOCKOUT_OFF: return "Lock out off";
+    default: return "ok";
+  }
+}
+static void handleJson(const String& p) {
+  cmdjson::Request r;
+  String err;
+  if (!cmdjson::parse(p, r, err)) {
+    pub(base + "/cmd/result", cmdjson::result(r, false, err), false);
+    eventlog::add("MQTT command refused: %s", err.c_str());
+    return;
+  }
+  GateStatus before = gate::snapshot();
+  CmdResult res = gate::command(r.cmd, SRC_MQTT, 300, r.arg, r.arg2);
+  if (res == RES_OK) pub(base + "/cmd/result", cmdjson::result(r, true, describe(r, before)), false);
+  else pub(base + "/cmd/result", cmdjson::result(r, false, gate::resultText(res)), false);
+}
+
 static void onMessage(char* topicC, byte* payload, unsigned int len) {
   String topic(topicC), p;
   p.reserve(len);
   for (unsigned i = 0; i < len; i++) p += (char)payload[i];
   p.trim();
-  if (topic == base + "/cmd") {
+  if (topic == base + "/cmd" && p.startsWith("{")) {   // JSON command (cmdjson.h)
+    handleJson(p);
+  } else if (topic == base + "/cmd") {
     String r;
     String c = p; c.toLowerCase();
     if (c == "update_check") { ota::requestCheck(); r = "ok"; }
@@ -203,6 +253,7 @@ static void tryConnect() {
   sent.clear();
   lastEvSeq = eventlog::latest();
   discovery(d.haDiscovery);
+  pub(base + "/api", cmdjson::apiJson(base), true);        // the JSON command list, for Zumungo
   pub(base + "/config", params::json(), true);
   configDirty = false;
   publishStatus(true);

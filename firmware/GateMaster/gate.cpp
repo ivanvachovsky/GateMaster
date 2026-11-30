@@ -15,7 +15,7 @@
 namespace gate {
 
 // ------------------------------------------------------------------ command queue with results
-struct Msg { uint8_t cmd, src, slot; uint16_t arg; uint32_t id; };
+struct Msg { uint8_t cmd, src, slot; uint16_t arg, arg2; uint32_t id; };
 struct Slot { volatile uint32_t id; volatile uint8_t result; };
 static Slot slots[8];
 static uint32_t nextId = 1;
@@ -84,19 +84,31 @@ const char* stateName(GateState s) {
 }
 static const char* const CMD_NAMES[CMD_COUNT] = {
   "none", "open", "close", "stop", "toggle", "reset", "partial",
-  "hold_on", "hold_off", "autoclose_on", "autoclose_off", "lockout_on", "lockout_off", "relearn"
+  "hold_on", "hold_off", "autoclose_on", "autoclose_off", "lockout_on", "lockout_off", "relearn",
+  "open_to"
 };
 const char* cmdName(Cmd c) { return c < CMD_COUNT ? CMD_NAMES[c] : "?"; }
 Cmd cmdFromName(const String& s) {
-  for (int i = 1; i < CMD_COUNT; i++) if (s.equalsIgnoreCase(CMD_NAMES[i])) return (Cmd)i;
+  for (int i = 1; i < CMD_COUNT; i++)
+    if (i != CMD_GOTO && s.equalsIgnoreCase(CMD_NAMES[i])) return (Cmd)i;   // open_to: JSON commands only
   return CMD_NONE;
 }
+// Plain-text commands. Strict: only hold_on takes a value, and only a plain number of minutes (1-1440).
+// Anything else after a command ("hold_on 2h", "open to 30%") is refused instead of half-read.
 Cmd parseCmd(const String& in, uint16_t& arg) {
   String s = in; s.trim();
   arg = 0;
   int sep = s.indexOf(' ');
   if (sep < 0) sep = s.indexOf(':');
-  if (sep > 0) { arg = (uint16_t)constrain(s.substring(sep + 1).toInt(), 0L, 1440L); s = s.substring(0, sep); }
+  if (sep > 0) {
+    String a = s.substring(sep + 1); a.trim();
+    s = s.substring(0, sep);
+    if (!s.equalsIgnoreCase("hold_on") || !a.length() || a.length() > 4) return CMD_NONE;
+    for (char ch : a) if (ch < '0' || ch > '9') return CMD_NONE;
+    long v = a.toInt();
+    if (v < 1 || v > 1440) return CMD_NONE;
+    arg = (uint16_t)v;
+  }
   return cmdFromName(s);
 }
 const char* srcName(CmdSource s) {
@@ -284,7 +296,17 @@ static void obstruction(const char* why, bool countsForLockout) {
 }
 
 // ------------------------------------------------------------------ commands
-static CmdResult doCommand(Cmd c, CmdSource src, uint16_t arg = 0) {
+// "Open for N minutes": the gate is not closed automatically until it ends (kept through a power cut)
+static void setHold(uint16_t min, CmdSource src) {
+  holdUntil = millis() + (uint32_t)min * 60000UL;
+  if (!holdUntil) holdUntil = 1;
+  L().holdMin = min; learned::markDirty();
+  ev("open for %u min (%s)", (unsigned)min, srcName(src));
+  autoCloseArmed = false;
+  changed();
+}
+
+static CmdResult doCommand(Cmd c, CmdSource src, uint16_t arg = 0, uint16_t arg2 = 0) {
   uint32_t now = millis();
   switch (c) {
     case CMD_RESET:
@@ -298,7 +320,7 @@ static CmdResult doCommand(Cmd c, CmdSource src, uint16_t arg = 0) {
       inhibitStreak = 0;
       faultStreak = 0;
       forcedOpen = false;
-      hal::tripReset();
+      if (!moving()) hal::tripReset();          // never release the latch under a running motor
       changed();
       return RES_OK;
     case CMD_AC_ON: case CMD_AC_OFF: {
@@ -355,13 +377,7 @@ static CmdResult doCommand(Cmd c, CmdSource src, uint16_t arg = 0) {
   if (L().lockOutMode && (src == SRC_EXIT || src == SRC_RADIO) && !exitReopen) return RES_LOCKOUT_MODE;
 
   if (c == CMD_HOLD_ON) {
-    uint16_t min = arg ? arg : (uint16_t)params::geti(P_HOLD_MIN);
-    holdUntil = now + (uint32_t)min * 60000UL;
-    if (!holdUntil) holdUntil = 1;
-    L().holdMin = min; learned::markDirty();
-    ev("open for %u min (%s)", (unsigned)min, srcName(src));
-    autoCloseArmed = false;
-    changed();
+    setHold(arg ? arg : (uint16_t)params::geti(P_HOLD_MIN), src);
     if (state == ST_OPEN || (state == ST_OPENING && partialTarget < 0 && !briefReverseUntil)) return RES_OK;
     c = CMD_OPEN;                                  // opens if needed
   }
@@ -415,21 +431,45 @@ static CmdResult doCommand(Cmd c, CmdSource src, uint16_t arg = 0) {
       partialTarget = target;
       return RES_OK;
     }
+
+    case CMD_GOTO: {   // move to a position once, either direction (JSON "open" with "to")
+      float target = constrain((int)arg, 1, 99);
+      if (!L().openMs || !L().closeMs || pos < 0) return RES_NOT_LEARNED;
+      bool up = target > pos, down = target < pos;
+      if (!moving() && fabsf(target - pos) <= 2) up = down = false;      // already there
+      if (down) {                                                       // a closing move: same checks as close
+        if (safetyActive()) return RES_PHOTO_EYE;
+        if (edgeActive()) return RES_EDGE;
+        if (exitActive()) return RES_EXIT;
+      }
+      if (arg2) setHold(arg2, src);
+      else if (holdActive()) {                                          // a new explicit position replaces it
+        holdUntil = 0; L().holdMin = 0; learned::markDirty();
+        ev("Open for N minutes cancelled (%s)", srcName(src));
+      }
+      ev("move to %.0f %% (%s)", target, srcName(src));
+      if (!up && !down && !moving()) { partialTarget = -1; state = ST_PARTIAL; armAutoClose(now); changed(); return RES_OK; }
+      if (up && !(moving() && runOpen && !briefReverseUntil)) startRun(true);
+      if (down && !(moving() && !runOpen && !briefReverseUntil)) startRun(false);
+      partialTarget = target;                                           // limitsAndTravel stops it there
+      changed();
+      return RES_OK;
+    }
     default:
       return RES_UNKNOWN_CMD;
   }
 }
 
-static CmdResult runCmd(Cmd c, CmdSource src, uint16_t arg = 0) {
-  CmdResult r = doCommand(c, src, arg);
+static CmdResult runCmd(Cmd c, CmdSource src, uint16_t arg = 0, uint16_t arg2 = 0) {
+  CmdResult r = doCommand(c, src, arg, arg2);
   if (r != RES_OK) ev("%s from %s refused: %s", cmdName(c), srcName(src), resultText(r));
   return r;
 }
 
-CmdResult command(Cmd c, CmdSource src, uint32_t waitMs, uint16_t arg) {
+CmdResult command(Cmd c, CmdSource src, uint32_t waitMs, uint16_t arg, uint16_t arg2) {
   if (c == CMD_NONE || c >= CMD_COUNT) return RES_UNKNOWN_CMD;
   Msg m;
-  m.cmd = c; m.src = src; m.arg = arg;
+  m.cmd = c; m.src = src; m.arg = arg; m.arg2 = arg2;
   portENTER_CRITICAL(&snapMux);
   m.id = nextId++;
   m.slot = m.id % 8;
@@ -558,7 +598,7 @@ static void motion(uint32_t now) {
       fInhibit = true;
       inhibitStreak++;
       faultStreak++;
-      stopAt(ST_STOPPED, "no motor current (hardware trip, fuse or limit cut-off)");
+      stopAt(ST_STOPPED, "no motor current: INH LED red = latch, else fuse/limit");
       hal::tripReset();
       if (inhibitStreak >= 2) { fInhibitLatched = true; ev("motor fault again: press Reset alarm"); }
       return;
@@ -600,7 +640,7 @@ static void motion(uint32_t now) {
 
 static void limitsAndTravel(uint32_t now) {
   // pending start (dead time / lock release)
-  if (pendingWind != WIND_OFF && (int32_t)(now - startAt) >= 0) {
+  if (pendingWind != WIND_OFF && (int32_t)(now - startAt) >= 0 && !hal::tripResetting()) {   // never during a latch reset
     if (pendingWind == closeWinding() && (safetyActive() || edgeActive())) {
       ev("%s blocked (%s)", briefReverseUntil ? "short reverse" : "close start", safetyActive() ? "photo-eye" : "safety edge");
       pendingWind = WIND_OFF; briefReverseUntil = 0; state = ST_STOPPED; changed();
@@ -629,7 +669,7 @@ static void limitsAndTravel(uint32_t now) {
     if (limitFor(w)) { arrived(w == openWinding()); return; }
     if (briefReverseUntil > 1 && (int32_t)(now - briefReverseUntil) >= 0) { stopAt(ST_STOPPED, "brief reverse done"); return; }
     if (now - motorOnAt > maxRunMs()) { fTimeout = true; faultStreak++; stopAt(ST_STOPPED, "max run time"); return; }
-    if (partialTarget >= 0 && runOpen && pos >= partialTarget) { partialArrived(); return; }
+    if (partialTarget >= 0 && (runOpen ? pos >= partialTarget : pos <= partialTarget)) { partialArrived(); return; }
 
     if ((int32_t)(now - graphNextAt) >= 0) { graphNextAt += GRAPH_PERIOD_MS; graphSample(hal::currentA(), thresholdA); }
   } else if (pendingWind == WIND_OFF) {
@@ -719,7 +759,7 @@ static void tick() {
   handleInputs(true);
   limitsAndTravel(now);
   handleInputs(false);
-  for (int i = 0; i < n; i++) if (msgs[i].cmd != CMD_STOP) reply(msgs[i], runCmd((Cmd)msgs[i].cmd, (CmdSource)msgs[i].src, msgs[i].arg));
+  for (int i = 0; i < n; i++) if (msgs[i].cmd != CMD_STOP) reply(msgs[i], runCmd((Cmd)msgs[i].cmd, (CmdSource)msgs[i].src, msgs[i].arg, msgs[i].arg2));
 
   fLimits = limitType() && openLimit() && closeLimit();
 
@@ -776,7 +816,7 @@ bool idle() {
 
 #ifdef HOST_TEST
 void tickOnce() { tick(); }
-CmdResult commandNow(Cmd c, CmdSource src, uint16_t arg) { return runCmd(c, src, arg); }
+CmdResult commandNow(Cmd c, CmdSource src, uint16_t arg, uint16_t arg2) { return runCmd(c, src, arg, arg2); }
 void powerCutForTest() {   // everything in RAM is lost; flash (Preferences) and the gate's position stay
   hal::drive(WIND_OFF); hal::lock(false); hal::relay(false); hal::alarm(false);
   state = ST_UNKNOWN; runOpen = true; pendingWind = WIND_OFF; startAt = motorOnAt = motorOffAt = runStartAt = 0;

@@ -9,6 +9,7 @@ enum GateState : uint8_t { ST_UNKNOWN, ST_CLOSED, ST_OPENING, ST_OPEN, ST_CLOSIN
 enum Cmd : uint8_t {
   CMD_NONE, CMD_OPEN, CMD_CLOSE, CMD_STOP, CMD_TOGGLE, CMD_RESET, CMD_PARTIAL,
   CMD_HOLD_ON, CMD_HOLD_OFF, CMD_AC_ON, CMD_AC_OFF, CMD_LOCKOUT_ON, CMD_LOCKOUT_OFF, CMD_RELEARN,
+  CMD_GOTO,       // move to arg % (1..99) once, either direction; arg2 = minutes to stay there (0 = close delay)
   CMD_COUNT
 };
 enum CmdSource : uint8_t { SRC_BUTTON, SRC_3BT, SRC_EXIT, SRC_RADIO, SRC_RESET_IN, SRC_WEB, SRC_MQTT, SRC_AUTO, SRC_COUNT };
@@ -44,8 +45,9 @@ struct GateStatus {
 
 namespace gate {
 void begin();                                              // starts the control task
-// thread-safe, queued, waits for the result. arg: minutes for CMD_HOLD_ON (0 = the default parameter)
-CmdResult command(Cmd c, CmdSource src, uint32_t waitMs = 300, uint16_t arg = 0);
+// thread-safe, queued, waits for the result. arg: minutes for CMD_HOLD_ON (0 = the default parameter),
+// target % for CMD_GOTO; arg2: minutes for CMD_GOTO
+CmdResult command(Cmd c, CmdSource src, uint32_t waitMs = 300, uint16_t arg = 0, uint16_t arg2 = 0);
 Cmd parseCmd(const String& s, uint16_t& arg);              // "hold_on 30", "hold_on:30", "open"...
 GateStatus snapshot();
 bool idle();                                               // motor off and nothing pending
@@ -63,7 +65,7 @@ void graph(bool last, Graph& out, uint16_t from);          // copies samples fro
 
 #ifdef HOST_TEST
 void tickOnce();
-CmdResult commandNow(Cmd c, CmdSource src, uint16_t arg = 0);
+CmdResult commandNow(Cmd c, CmdSource src, uint16_t arg = 0, uint16_t arg2 = 0);
 void powerCutForTest();
 #endif
 }
