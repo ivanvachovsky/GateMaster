@@ -178,11 +178,22 @@ int main() {
   CHECK(st() == ST_OPEN, "Hold open opens the gate");
   run(20);
   CHECK(st() == ST_OPEN && S().autoCloseLeftS < 0, "stays open, no auto-close");
-  CHECK(cmd(CMD_CLOSE) == RES_HOLD, "close refused while Hold open is on");
   cmd(CMD_HOLD_OFF);
   CHECK(S().autoCloseLeftS > 0, "release starts the close delay");
   run(11);
   CHECK(st() == ST_CLOSING, "auto-closes after the delay");
+  run(22);
+  cmd(CMD_HOLD_ON); run(25);
+  CHECK(cmd(CMD_CLOSE) == RES_OK && !S().holdOpen && st() == ST_CLOSING, "close ends Hold open and closes at once");
+  run(22);
+  CHECK(st() == ST_CLOSED, "closed");
+  cmd(CMD_HOLD_ON); run(25);
+  sim::setInput("exit", sim::ACT_ON); run(0.5);
+  CHECK(cmd(CMD_CLOSE) == RES_EXIT && !S().holdOpen, "close while a car is on the exit loop: refused, but Hold open ends");
+  run(15);
+  CHECK(st() == ST_OPEN, "waits while the car is there");
+  sim::setInput("exit", sim::ACT_OFF); run(11);
+  CHECK(st() == ST_CLOSING, "then auto-close closes it");
   run(22);
 
   printf("S10 Auto-close off / on\n");
