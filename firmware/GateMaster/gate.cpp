@@ -131,6 +131,7 @@ const char* resultText(CmdResult r) {
     case RES_MOVING: return "not while the gate is moving";
     case RES_UPDATING: return "firmware update in progress";
     case RES_UNKNOWN_CMD: return "unknown command";
+    case RES_MANUAL: return "manual switch on - gate is held open";
   }
   return "?";
 }
@@ -162,6 +163,9 @@ static bool closeLimit() { return limitFor(closeWinding()); }
 static bool safetyActive() { return inputs::active(IN_SAFE); }
 static bool edgeActive() { return inputs::active(IN_EDGE); }
 static bool exitActive() { return inputs::active(IN_EXIT); }
+// A manual switch wired in parallel with the radio relay holds the input on: the gate is held open for as
+// long as it is on (as the All-O-Matic did). Only with Radio action = open, and not with Lock out on.
+static bool manualHold() { return inputs::active(IN_RADIO) && params::geti(P_RADIO_ACTION) == 0 && !L().lockOutMode; }
 static bool moving() { return hal::driving() != WIND_OFF || pendingWind != WIND_OFF; }
 static bool closingNow() { return moving() && !runOpen && !briefReverseUntil; }
 
@@ -411,6 +415,7 @@ static CmdResult doCommand(Cmd c, CmdSource src, uint16_t arg = 0, uint16_t arg2
         restartCountdown(now);
         changed();
       }
+      if (manualHold()) return RES_MANUAL;
       if (safetyActive()) return RES_PHOTO_EYE;
       if (edgeActive()) return RES_EDGE;
       if (exitActive()) return RES_EXIT;
@@ -443,6 +448,7 @@ static CmdResult doCommand(Cmd c, CmdSource src, uint16_t arg = 0, uint16_t arg2
       bool up = target > pos, down = target < pos;
       if (!moving() && fabsf(target - pos) <= 2) up = down = false;      // already there
       if (down) {                                                       // a closing move: same checks as close
+        if (manualHold()) return RES_MANUAL;
         if (safetyActive()) return RES_PHOTO_EYE;
         if (edgeActive()) return RES_EDGE;
         if (exitActive()) return RES_EXIT;
@@ -728,6 +734,7 @@ static void publishSnapshot(uint32_t now) {
   s.posPct = pos;
   s.autoCloseLeftS = autoCloseArmed ? (int16_t)(((int32_t)(autoCloseAt - now) + 999) / 1000) : -1;
   s.holdOpen = holdActive();
+  s.manualHold = manualHold();
   s.holdLeftMin = holdActive() ? (int16_t)(((int32_t)(holdUntil - now) + 59999) / 60000) : -1;
   s.autoClose = params::getb(P_AUTO_CLOSE); s.lockOutMode = L().lockOutMode;
   s.currentA = hal::currentA(); s.peakA = hal::driving() != WIND_OFF ? runPeak : lastRunPeak; s.baselineA = baseline; s.thresholdA = thresholdA;
@@ -782,7 +789,7 @@ static void tick() {
   }
 
   // Auto-close rule (spec 6): nothing leaves the gate open, fully or part-way, longer than the close
-  // delay. Exceptions: Open for N minutes, EXIT held, auto-close switched off. Safety holds: photo-eye /
+  // delay. Exceptions: Open for N minutes, EXIT held, manual switch on, auto-close switched off. Safety holds: photo-eye /
   // edge active (countdown waits), lockout, latched motor fault, firmware update. A gate whose position
   // is unknown only because the limit type is not learned yet (fresh board) waits for a command.
   bool notClosed = state == ST_OPEN || state == ST_PARTIAL || state == ST_STOPPED || (state == ST_UNKNOWN && limitType());
@@ -791,7 +798,7 @@ static void tick() {
   if (!mayCount) { if (autoCloseArmed) { autoCloseArmed = false; changed(); } }
   else {
     if (!autoCloseArmed) { restartCountdown(now); changed(); }
-    if (exitActive() || safetyActive() || edgeActive()) autoCloseAt = now + (uint32_t)params::geti(P_CLOSE_DELAY) * 1000;
+    if (exitActive() || safetyActive() || edgeActive() || manualHold()) autoCloseAt = now + (uint32_t)params::geti(P_CLOSE_DELAY) * 1000;
     else if ((int32_t)(now - autoCloseAt) >= 0) {
       autoCloseArmed = false;
       ev("auto-close (%s)", stateName(state));
@@ -864,6 +871,7 @@ void begin() {
   delay(300);
   hal::tripReset();
   for (int i = 0; i < IN_COUNT; i++) { prevActive[i] = inputs::active((InputId)i); releasedAt[i] = millis() - 1000; }
+  if (manualHold()) prevActive[IN_RADIO] = false;   // manual switch on at power-up: the first tick opens
   prevBtn = inputs::button();
   btnReleasedAt = millis() - 1000;
   stopLongDone = true;                    // a STOP held since power-up is not a Reset

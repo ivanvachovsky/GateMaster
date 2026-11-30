@@ -15,7 +15,8 @@ enum Cmd : uint8_t {
 enum CmdSource : uint8_t { SRC_BUTTON, SRC_3BT, SRC_EXIT, SRC_RADIO, SRC_RESET_IN, SRC_WEB, SRC_MQTT, SRC_AUTO, SRC_COUNT };
 enum CmdResult : uint8_t {
   RES_OK, RES_BUSY, RES_LOCKOUT, RES_LOCKOUT_MODE, RES_PHOTO_EYE, RES_EDGE, RES_EXIT, RES_HOLD,
-  RES_NOT_LEARNED, RES_PAST_PARTIAL, RES_FAULT, RES_MOVING, RES_UPDATING, RES_UNKNOWN_CMD
+  RES_NOT_LEARNED, RES_PAST_PARTIAL, RES_FAULT, RES_MOVING, RES_UPDATING, RES_UNKNOWN_CMD,
+  RES_MANUAL      // the radio input is held on (manual switch in parallel with the radio): held open
 };
 
 struct GateStatus {
@@ -26,6 +27,7 @@ struct GateStatus {
   int16_t autoCloseLeftS;     // -1 = no countdown
   bool holdOpen, autoClose, lockOutMode;   // holdOpen = an "Open for N minutes" is running
   int16_t holdLeftMin;                     // minutes left of it, -1 = none
+  bool manualHold;            // held open by the manual switch (radio input held on, Radio action = open)
   float currentA, peakA, baselineA, thresholdA;
   uint8_t obstructionsThisRun;
   bool inClosed[IN_COUNT], inActive[IN_COUNT];

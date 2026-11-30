@@ -103,6 +103,7 @@ static const Ent ENTS[] = {
   {"binary_sensor", "photo_eye", "Photo-eye", "\"stat_t\":\"~/status/input/safety\",\"dev_cla\":\"safety\""},
   {"binary_sensor", "safety_edge", "Safety edge", "\"stat_t\":\"~/status/input/edge\",\"dev_cla\":\"safety\""},
   {"binary_sensor", "exit", "EXIT loop", "\"stat_t\":\"~/status/input/exit\",\"dev_cla\":\"occupancy\""},
+  {"binary_sensor", "manual_hold", "Held open by manual switch", "\"stat_t\":\"~/status/manual_hold\",\"ic\":\"mdi:gate-open\""},
   {"binary_sensor", "radio", "Radio", "\"stat_t\":\"~/status/input/radio\",\"ent_cat\":\"diagnostic\""},
   {"binary_sensor", "in_3bt", "3BT", "\"stat_t\":\"~/status/input/3bt\",\"ent_cat\":\"diagnostic\""},
   {"binary_sensor", "reset_in", "RESET input", "\"stat_t\":\"~/status/input/reset\",\"ent_cat\":\"diagnostic\""},
@@ -183,7 +184,8 @@ static void handleJson(const String& p) {
   else {
     String e = gate::resultText(res);
     if (r.cmd == CMD_CLOSE && before.holdOpen)            // the close waits, but the open-for is over
-      e += " - open-for ended; it closes by itself once clear";
+      e += res == RES_MANUAL ? "; open-for ended, it closes by itself once the switch is off"
+                             : " - open-for ended; it closes by itself once clear";
     pub(base + "/cmd/result", cmdjson::result(r, false, e), false);
   }
 }

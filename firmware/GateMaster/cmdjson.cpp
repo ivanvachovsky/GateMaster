@@ -170,7 +170,7 @@ String apiJson(const String& base) {
   j += ",\"commands\":["
        "{\"cmd\":\"open\",\"fields\":{\"to\":\"1-100: percent open, this time only (100 or none = fully open)\","
        "\"minutes\":\"1-1440: stay open this long, then close (none = normal auto-close)\"}},"
-       "{\"cmd\":\"close\",\"does\":\"closes; always ends a running open-for, even when a loop or the edge makes the close wait\"},{\"cmd\":\"stop\"},"
+       "{\"cmd\":\"close\",\"does\":\"closes; always ends a running open-for, even when a loop, the edge or the manual switch makes the close wait\"},{\"cmd\":\"stop\"},"
        "{\"cmd\":\"release\",\"does\":\"ends an open with minutes early; normal auto-close again\"},"
        "{\"cmd\":\"reset\",\"does\":\"Reset alarm: clears a lockout or motor fault\"},"
        "{\"cmd\":\"lockout\",\"fields\":{\"on\":\"true or false: ignore EXIT and radio\"}}]";

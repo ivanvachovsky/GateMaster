@@ -39,6 +39,7 @@ void collect(std::vector<Reading>& o) {
   N("autoclose_left", String(s.autoCloseLeftS));
   B("hold_open", s.holdOpen);
   N("hold_left", String(s.holdLeftMin));
+  B("manual_hold", s.manualHold);
   B("auto_close", s.autoClose);
   B("lock_out", s.lockOutMode);
   // motor
