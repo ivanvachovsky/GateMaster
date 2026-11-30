@@ -160,7 +160,7 @@ static String describe(const cmdjson::Request& r, const GateStatus& before) {
       if (r.minutes) return m + ", stays there " + String(r.minutes) + " min" + until(r.minutes);
       return m + ac;
     }
-    case CMD_CLOSE: return before.state == ST_CLOSED ? "already closed" : "closing";
+    case CMD_CLOSE: return String(before.holdOpen ? "open-for ended, " : "") + (before.state == ST_CLOSED ? "already closed" : "closing");
     case CMD_STOP: return "stopped";
     case CMD_HOLD_OFF: return before.holdOpen ? "open-for ended: normal auto-close again" : "no open-for was running";
     case CMD_RESET: return "alarm and faults reset";
@@ -180,7 +180,12 @@ static void handleJson(const String& p) {
   GateStatus before = gate::snapshot();
   CmdResult res = gate::command(r.cmd, SRC_MQTT, 300, r.arg, r.arg2);
   if (res == RES_OK) pub(base + "/cmd/result", cmdjson::result(r, true, describe(r, before)), false);
-  else pub(base + "/cmd/result", cmdjson::result(r, false, gate::resultText(res)), false);
+  else {
+    String e = gate::resultText(res);
+    if (r.cmd == CMD_CLOSE && before.holdOpen)            // the close waits, but the open-for is over
+      e += " - open-for ended; it closes by itself once clear";
+    pub(base + "/cmd/result", cmdjson::result(r, false, e), false);
+  }
 }
 
 static void onMessage(char* topicC, byte* payload, unsigned int len) {

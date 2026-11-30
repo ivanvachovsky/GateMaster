@@ -405,7 +405,12 @@ static CmdResult doCommand(Cmd c, CmdSource src, uint16_t arg = 0, uint16_t arg2
       return RES_OK;
 
     case CMD_CLOSE:
-      if (holdActive()) return RES_HOLD;
+      if (holdActive()) {                          // Close always ends an "Open for N minutes", even when the
+        holdUntil = 0; L().holdMin = 0; learned::markDirty();   // move itself has to wait: auto-close then
+        ev("Open for N minutes ended by close (%s)", srcName(src));   // closes once the loops / edge are clear
+        restartCountdown(now);
+        changed();
+      }
       if (safetyActive()) return RES_PHOTO_EYE;
       if (edgeActive()) return RES_EDGE;
       if (exitActive()) return RES_EXIT;
